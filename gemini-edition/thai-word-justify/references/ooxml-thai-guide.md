@@ -183,4 +183,11 @@ def add_thai_body(doc, text, under_level="h1", size=16, font="TH Sarabun New"):
     clean_text = re.sub(r"\s*[\r\n]+\s*", " ", text).strip()
     _style_run(p.add_run(insert_thai_zwsp(clean_text)), size=size, font=font)
     return p
+
+def verify_thai_docx(doc):
+    for p in doc.paragraphs:
+        if p.alignment == WD_ALIGN_PARAGRAPH.THAI_JUSTIFY:
+            assert not re.search(r"[\u0E00-\u0E7F]{28,}", p.text), "Missing ZWSP in THAI_JUSTIFY paragraph — use add_thai_body()"
+            has_soft_br = any(br.get(qn("w:type")) in (None, "textWrapping") for br in p._p.findall(".//" + qn("w:br")))
+            assert "\n" not in p.text and not has_soft_br, "Soft line break found in THAI_JUSTIFY paragraph"
 ```

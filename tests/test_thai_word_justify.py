@@ -325,6 +325,63 @@ class TestThaiWordJustify(unittest.TestCase):
         finally:
             builtins.__import__ = orig_import
 
+    def test_gemini_skill_md_self_contained_recipe_without_pythainlp(self):
+        skill_md = (REPO_ROOT / "gemini-edition" / "thai-word-justify" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotRegex(skill_md, r"scripts/|pip install")
+        m = re.search(
+            r"## Mandatory Inline Python Builder.*?```python\n(.*?)```",
+            skill_md,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(m, "Mandatory Inline Python Builder block not found in Gemini SKILL.md")
+        code = m.group(1)
+
+        orig_import = builtins.__import__
+
+        def blocked_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name in ("pythainlp", "icu") or name.startswith(("pythainlp.", "icu.")):
+                raise ImportError(f"Simulated Free Gemini sandbox without {name}")
+            return orig_import(name, globals, locals, fromlist, level)
+
+        ns = {}
+        try:
+            builtins.__import__ = blocked_import
+            exec(compile(code, "gemini_skill_md_inline", "exec"), ns)
+            with tempfile.TemporaryDirectory() as tmp:
+                out_path = Path(tmp) / "gemini_self_contained.docx"
+                doc = ns["setup_thai_docx"]()
+                ns["add_thai_heading"](doc, "2.  เทคนิคการจัดการเรียนรู้แบบร่วมมือ", level="h1")
+                ns["add_thai_heading"](doc, "2.1  เทคนิค Think-Pair-Share", level="h2")
+                ns["add_thai_body"](
+                    doc,
+                    "เป็นเทคนิคการสอนที่เริ่มต้นด้วยการให้ผู้เรียนแต่ละคนคิดหาคำตอบด้วยตนเอง (Think) "
+                    "จากนั้นจับคู่กับเพื่อนเพื่อแลกเปลี่ยนความคิดเห็นและปรับปรุงคำตอบให้สมบูรณ์ยิ่งขึ้น (Pair) "
+                    "และสุดท้ายนำเสนอแนวคิดของคู่ตนเองต่อชั้นเรียน (Share) "
+                    "เทคนิคนี้ช่วยให้ผู้เรียนทุกคนมีส่วนร่วมและลดความตระหนกในการตอบคำถามหน้าชั้นเรียน",
+                    under_level="h2",
+                )
+                ns["add_thai_heading"](doc, "2.2  เทคนิค Jigsaw Cooperative Learning", level="h2")
+                ns["add_thai_body"](
+                    doc,
+                    "กระบวนการต่อภาพ หรือ Jigsaw แบ่งผู้เรียนออกเป็นกลุ่มบ้าน (Home Group) "
+                    "แต่ละคนรับผิดชอบหัวข้อย่อยที่แตกต่างกัน จากนั้นแยกย้ายไปรวมกับสมาชิกกลุ่มอื่นที่ได้รับหัวข้อเดียวกันเพื่อศึกษาและหารือจนเชี่ยวชาญ (Expert Group) "
+                    "แล้วจึงกลับมาถ่ายทอดความรู้ให้เพื่อนในกลุ่มบ้านของตนเองฟังจนครบทุกหัวข้อ",
+                    under_level="h2",
+                )
+                ns["verify_thai_docx"](doc)
+                doc.save(str(out_path))
+                ok, lines = twj.check_docx(out_path)
+                self.assertTrue(ok, "\n".join(lines))
+
+                # Ensure verify_thai_docx fails loudly if a raw unbroken THAI_JUSTIFY paragraph is added
+                bad_doc = ns["setup_thai_docx"]()
+                bad_p = bad_doc.add_paragraph("เป็นเทคนิคการสอนที่เริ่มต้นด้วยการให้ผู้เรียนแต่ละคนคิดหาคำตอบด้วยตนเอง")
+                bad_p.alignment = twj.WD_ALIGN_PARAGRAPH.THAI_JUSTIFY
+                with self.assertRaises(AssertionError):
+                    ns["verify_thai_docx"](bad_doc)
+        finally:
+            builtins.__import__ = orig_import
+
 
 if __name__ == "__main__":
     unittest.main()

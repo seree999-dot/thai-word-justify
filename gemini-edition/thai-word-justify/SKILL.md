@@ -51,6 +51,154 @@ Format Thai Microsoft Word (`.docx`) documents so left and right margins (กั
 | `official` (หนังสือราชการ) | `3.0 / 2.0 / 2.5 / 2.0` | `16.0 cm` | `TH Sarabun New 16pt`, `1.0 / 2.0 cm` | Header right (Thai numerals `๐–๙` optional) |
 | `academic` (รายงาน/วิทยานิพนธ์) | `3.81 / 2.54 / 2.54 / 2.54` | `14.65 cm` | `TH Sarabun New 16pt`, `1.0 / 2.0 cm` | Header right |
 
+## Mandatory Inline Python Builder (Run Verbatim — No Extra Setup)
+
+Whenever Python / `python-docx` is available in your session:
+- **ALWAYS copy and execute the Python builder below verbatim** — NEVER shorten it or omit `insert_thai_zwsp()` or `verify_thai_docx(doc)`.
+- **NEVER call `doc.add_paragraph(text)` directly** for Thai headings or body prose — ALWAYS use `add_thai_heading(...)` and `add_thai_body(...)`.
+- **ALWAYS call `verify_thai_docx(doc)` right before `doc.save(output_path)`** so any missing `\u200b` or soft `<w:br/>` fails loudly and gets fixed automatically before delivering the file.
+
+```python
+import re
+from docx import Document
+from docx.shared import Cm, Pt
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+
+ZWS = "\u200b"
+_THAI_RE = re.compile(r"([\u0E00-\u0E7F]+)")
+_LEAD_V_RE = re.compile(r"(?<!^)([เแโใไ])")
+_AM_V_RE = re.compile(r"(ำ)(?=[\u0E01-\u0E2E\u0E40-\u0E44])")
+_A_V_RE = re.compile(r"(?<=[\u0E00-\u0E7F]{3})(ะ)(?=(?!บบ|บวน|หนก|สิทธิ)[\u0E01-\u0E2E\u0E40-\u0E44])")
+_MK_RE = re.compile(
+    r"(?<![\u200bเแโใไ])(อย่างไรก็ตาม|กระบวนการ|รับผิดชอบ|ปรับปรุง|เกี่ยวกับ|เนื่องจาก|นอกจากนี้|สำหรับ|ระหว่าง|"
+    r"สามารถ|ประเมิน|ตรวจสอบ|นักศึกษา|อาจารย์|ผู้เรียน|ผู้บริหาร|ผู้สอน|บุคลากร|สถาบัน|สมาชิก|โครงการ|เอกสาร|รายงาน|"
+    r"พัฒนา|ศึกษา|เทคนิค|หัวข้อ|ข้อมูล|ระบบ|กลุ่ม|เพื่อน|ทุกคน|แต่ละ|ดังนั้น|จากนั้น|แล้วจึง|ทั้งนี้|ถ่ายทอด|หารือ|สนับสนุน|ประสิทธิภาพ|"
+    r"การ|ความ|และ|หรือ|ซึ่ง|เพื่อ|โดย|จาก|กับ|ของ|ใน|เป็น|ไม่|ได้|ให้|จะ|ต้อง|ช่วย|ตาม|ต่อ|จน|ครบ|แล้ว|จึง|อย่าง|"
+    r"ขึ้น|ลง|ออก|เข้า|ไป|มา|นี้|นั้น|ว่า|คือ|ผู้|ต่าง|กัน|ร่วม|ส่วน)"
+)
+_LONG_FB_RE = re.compile(r"(?<=[\u0E30-\u0E3A\u0E47-\u0E4E][\u0E01-\u0E2E])(?=[\u0E01-\u0E2E][\u0E30-\u0E3A\u0E47])")
+_UNSAFE_ZWS_RE = re.compile(r"\u200b+([ๆฯ\u0E31\u0E34-\u0E3A\u0E47-\u0E4E])")
+
+def _split_thai_fb(run_text):
+    s = _LEAD_V_RE.sub(lambda m: ZWS + m.group(1), run_text)
+    s = _AM_V_RE.sub(lambda m: m.group(1) + ZWS, s)
+    s = _A_V_RE.sub(lambda m: m.group(1) + ZWS, s)
+    s = _MK_RE.sub(lambda m: ZWS + m.group(1), s)
+    s = ZWS.join(_LONG_FB_RE.sub(ZWS, c) if len(c) >= 20 else c for c in s.split(ZWS))
+    return re.sub(r"\u200b{2,}", ZWS, _UNSAFE_ZWS_RE.sub(lambda m: m.group(1), s)).strip(ZWS)
+
+def insert_thai_zwsp(text):
+    if not text:
+        return text
+    tok_fn = None
+    try:
+        from pythainlp import word_tokenize as _wt
+        tok_fn = lambda s: _wt(s, engine="newmm")
+    except ImportError:
+        try:
+            import icu
+            def tok_fn(s):
+                bi = icu.BreakIterator.createWordInstance(icu.Locale("th"))
+                bi.setText(s)
+                res, pos = [], bi.first()
+                for end in bi:
+                    res.append(s[pos:end])
+                    pos = end
+                return res
+        except ImportError:
+            pass
+    out = []
+    for part in _THAI_RE.split(text.replace(ZWS, "")):
+        if _THAI_RE.fullmatch(part):
+            if tok_fn is not None:
+                joined = ZWS.join(_split_thai_fb(t) if len(t) >= 18 else t for t in tok_fn(part) if t)
+            else:
+                joined = _split_thai_fb(part)
+            out.append(re.sub(r"\u200b{2,}", ZWS, _UNSAFE_ZWS_RE.sub(lambda m: m.group(1), joined)).strip(ZWS))
+        else:
+            out.append(part)
+    return "".join(out)
+
+def _get_or_add(parent, tag, prepend=False):
+    el = parent.find(qn(tag))
+    if el is None:
+        el = OxmlElement(tag)
+        parent.insert(0, el) if prepend else parent.append(el)
+    return el
+
+def _set_rpr_thai(rPr, font="TH Sarabun New", size=16, bold=False, italic=False, include_sz=True):
+    rf = _get_or_add(rPr, "w:rFonts", prepend=True)
+    for a in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+        rf.set(qn(a), font)
+    hp = str(int(round(size * 2)))
+    for t in (("w:sz", "w:szCs") if include_sz else ("w:szCs",)):
+        _get_or_add(rPr, t).set(qn("w:val"), hp)
+    if bold:
+        _get_or_add(rPr, "w:bCs")
+    if italic:
+        _get_or_add(rPr, "w:iCs")
+    lg = _get_or_add(rPr, "w:lang")
+    lg.set(qn("w:val"), "en-US")
+    lg.set(qn("w:bidi"), "th-TH")
+
+def setup_thai_docx(left=3.0, right=2.0, top=2.5, bottom=2.0, font="TH Sarabun New", size=16):
+    doc = Document()
+    s = doc.sections[0]
+    s.page_width, s.page_height = Cm(21.0), Cm(29.7)
+    s.left_margin, s.right_margin = Cm(left), Cm(right)
+    s.top_margin, s.bottom_margin = Cm(top), Cm(bottom)
+    n = doc.styles["Normal"]
+    n.font.name, n.font.size = font, Pt(size)
+    n.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.THAI_JUSTIFY
+    n.paragraph_format.line_spacing = 1.15
+    _set_rpr_thai(n.element.get_or_add_rPr(), font=font, size=size, include_sz=False)
+    dd = _get_or_add(doc.styles.element, "w:docDefaults", prepend=True)
+    rpd = _get_or_add(dd, "w:rPrDefault", prepend=True)
+    _set_rpr_thai(_get_or_add(rpd, "w:rPr"), font=font, size=size, include_sz=True)
+    return doc
+
+def _style_run(r, size=16, bold=False, italic=False, font="TH Sarabun New"):
+    r.font.name, r.font.size, r.bold, r.italic = font, Pt(size), bold, italic
+    _set_rpr_thai(r._r.get_or_add_rPr(), font=font, size=size, bold=bold, italic=italic, include_sz=True)
+
+def norm_num(text):
+    t = text.lstrip()
+    t = re.sub(r"^(\d+(?:\.\d+){1,3})\.?\s+", r"\1  ", t)
+    t = re.sub(r"^(\d+\))\s+", r"\1  ", t)
+    return re.sub(r"^(\d+)\.?\s+", r"\1.  ", t)
+
+def add_thai_heading(doc, text, level="h1", bold=None, italic=False, font="TH Sarabun New"):
+    specs = {"title": (20, True, "CENTER", 0.0, 0.0), "h1": (18, True, "LEFT", 0.0, 0.65), "h2": (16, True, "LEFT", 1.0, 0.80), "h3": (16, False, "LEFT", 1.8, 1.00), "h4": (16, False, "LEFT", 2.8, 1.20), "h5": (16, False, "LEFT", 4.0, 0.65)}
+    sz, b, align, ind, hang = specs[level]
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER if align == "CENTER" else WD_ALIGN_PARAGRAPH.LEFT
+    p.paragraph_format.keep_with_next = True
+    p.paragraph_format.left_indent = Cm(round(ind + hang, 2))
+    if hang > 0:
+        p.paragraph_format.first_line_indent = Cm(-hang)
+    txt = text if level == "title" else norm_num(text)
+    _style_run(p.add_run(insert_thai_zwsp(txt)), size=sz, bold=(b if bold is None else bold), italic=italic, font=font)
+    return p
+
+def add_thai_body(doc, text, under_level="h1", size=16, font="TH Sarabun New"):
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.THAI_JUSTIFY
+    p.paragraph_format.line_spacing = 1.15
+    p.paragraph_format.first_line_indent = Cm(1.0 if under_level == "h1" else 2.0)
+    clean_text = re.sub(r"\s*[\r\n]+\s*", " ", text).strip()
+    _style_run(p.add_run(insert_thai_zwsp(clean_text)), size=size, font=font)
+    return p
+
+def verify_thai_docx(doc):
+    for p in doc.paragraphs:
+        if p.alignment == WD_ALIGN_PARAGRAPH.THAI_JUSTIFY:
+            assert not re.search(r"[\u0E00-\u0E7F]{28,}", p.text), "Missing ZWSP in THAI_JUSTIFY paragraph — use add_thai_body()"
+            has_soft_br = any(br.get(qn("w:type")) in (None, "textWrapping") for br in p._p.findall(".//" + qn("w:br")))
+            assert "\n" not in p.text and not has_soft_br, "Soft line break found in THAI_JUSTIFY paragraph"
+```
+
 ## Core Specification
 
 1. **Page Geometry (A4 Thai Standards)**:
@@ -82,7 +230,7 @@ For complete OpenXML tag snippets and the copy-ready inline `python-docx` helper
 
 ## Execution Modes
 
-- **Mode A — Python / `python-docx` available in session**: Always run the inline `python-docx` builder from [ooxml-thai-guide.md](./references/ooxml-thai-guide.md) to generate the actual `.docx` file on disk (never stop at pasting raw code).
+- **Mode A — Python / `python-docx` available in session**: Always run the inline `python-docx` builder above verbatim (including `insert_thai_zwsp()` and `verify_thai_docx(doc)` before `doc.save(...)`) to generate the actual `.docx` file on disk (never shorten the code or stop at pasting raw code). For OOXML tag details, see [ooxml-thai-guide.md](./references/ooxml-thai-guide.md).
 - **Mode B — Pure text/chat mode without any file or code execution**: Clearly state that code/file generation is unavailable in this chat session, provide the Thai content structured cleanly with **แบบที่ 1** numbering (`1.  `, `1.1  `, `1.1.1  `, `1.1.2.1  `, `1)  `), and give exact Word setup values: A4, Left `3.0 cm` / Right `2.0 cm`, `TH Sarabun New`, Thai Distributed, and Proofing Language Thai.
 
 ## Final Step: Upload to Google Drive & Deliver Downloadable `.docx` (ขั้นตอนสุดท้าย — ส่งไฟล์ไปยัง Google Drive และให้ดาวน์โหลดได้ทันที)
