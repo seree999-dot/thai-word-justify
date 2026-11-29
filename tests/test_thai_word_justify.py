@@ -1,7 +1,10 @@
+import builtins
+import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from docx.oxml.ns import qn
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -204,6 +207,123 @@ class TestThaiWordJustify(unittest.TestCase):
             ok, lines = twj.check_docx(bad_path)
             self.assertFalse(ok)
             self.assertTrue(any("THAI_JUSTIFY" in line for line in lines), "\n".join(lines))
+
+    def test_fallback_thai_splitter_on_screenshot_paragraphs(self):
+        samples = [
+            "เป็นเทคนิคการสอนที่เริ่มต้นด้วยการให้ผู้เรียนแต่ละคนคิดหาคำตอบด้วยตนเอง (Think) จากนั้นจับคู่กับเพื่อนเพื่อแลกเปลี่ยนความคิดเห็นและปรับปรุงคำตอบให้สมบูรณ์ยิ่งขึ้น (Pair) และสุดท้ายนำเสนอแนวคิดของคู่ตนเองต่อชั้นเรียน (Share) เทคนิคนี้ช่วยให้ผู้เรียนทุกคนมีส่วนร่วมและลดความตระหนกในการตอบคำถามหน้าชั้นเรียน",
+            "กระบวนการต่อภาพ หรือ Jigsaw แบ่งผู้เรียนออกเป็นกลุ่มบ้าน (Home Group) แต่ละคนรับผิดชอบหัวข้อย่อยที่แตกต่างกัน จากนั้นแยกย้ายไปรวมกับสมาชิกกลุ่มอื่นที่ได้รับหัวข้อเดียวกันเพื่อศึกษาและหารือจนเชี่ยวชาญ (Expert Group) แล้วจึงกลับมาถ่ายทอดความรู้ให้เพื่อนในกลุ่มบ้านของตนเองฟังจนครบทุกหัวข้อ",
+        ]
+        for s in samples:
+            first = twj.insert_thai_zwsp_clean(s, engine="fallback")
+            second = twj.insert_thai_zwsp_clean(first, engine="fallback")
+            self.assertEqual(first, second)
+            self.assertIn("\u200b", first)
+            self.assertNotIn("\u200b\u200b", first)
+            self.assertIsNone(re.search(r"\u200b[ๆฯ\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]", first))
+            thai_chunks = [c for run in re.findall(r"[\u0E00-\u0E7F\u200b]+", first) for c in run.split("\u200b") if c]
+            self.assertTrue(all(len(c) < 20 for c in thai_chunks), f"Long chunk in {thai_chunks}")
+        split1 = twj.insert_thai_zwsp_clean(samples[0], engine="fallback")
+        for token in ("(Think)", "(Pair)", "(Share)"):
+            self.assertIn(token, split1)
+        split2 = twj.insert_thai_zwsp_clean(samples[1], engine="fallback")
+        for token in ("Jigsaw", "(Home Group)", "(Expert Group)"):
+            self.assertIn(token, split2)
+
+    def test_add_thai_body_strips_soft_line_breaks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "no_soft_br.docx"
+            doc = Document()
+            twj.configure_thai_a4_margins(doc)
+            twj.add_thai_heading(doc, "2.1  เทคนิค Think-Pair-Share", level="h2")
+            p = twj.add_thai_body(
+                doc,
+                "เป็นเทคนิคการสอนที่เริ่มต้นด้วยการให้ผู้เรียนแต่ละคนคิดหาคำตอบด้วยตนเอง (Think)\nจากนั้นจับคู่กับเพื่อนเพื่อแลกเปลี่ยนความคิดเห็นและปรับปรุงคำตอบให้สมบูรณ์ยิ่งขึ้น (Pair)",
+                under_level="h2",
+            )
+            self.assertEqual(len(p._p.findall(".//" + qn("w:br"))), 0)
+            self.assertNotIn("\n", p.text)
+            doc.save(str(out_path))
+            ok, lines = twj.check_docx(out_path)
+            self.assertTrue(ok, "\n".join(lines))
+
+    def test_check_detects_long_unbroken_thai_run_and_soft_break(self):
+        raw_p1 = "เป็นเทคนิคการสอนที่เริ่มต้นด้วยการให้ผู้เรียนแต่ละคนคิดหาคำตอบด้วยตนเอง"
+        with tempfile.TemporaryDirectory() as tmp:
+            unbroken_path = Path(tmp) / "unbroken.docx"
+            doc1 = Document()
+            twj.configure_thai_a4_margins(doc1)
+            p1 = doc1.add_paragraph()
+            twj.set_thai_justify(p1)
+            twj.apply_thai_run_style(p1.add_run(raw_p1))
+            doc1.save(str(unbroken_path))
+            ok1, lines1 = twj.check_docx(unbroken_path)
+            self.assertFalse(ok1)
+            self.assertTrue(any("unbroken Thai run" in line for line in lines1), "\n".join(lines1))
+
+            soft_br_path = Path(tmp) / "soft_br.docx"
+            doc2 = Document()
+            twj.configure_thai_a4_margins(doc2)
+            p2 = doc2.add_paragraph()
+            twj.set_thai_justify(p2)
+            r = p2.add_run(twj.insert_thai_zwsp_clean("เป็นเทคนิคการสอนที่เริ่มต้นด้วยการให้ผู้เรียน"))
+            twj.apply_thai_run_style(r)
+            r.add_break()
+            r2 = p2.add_run(twj.insert_thai_zwsp_clean("แต่ละคนคิดหาคำตอบด้วยตนเอง"))
+            twj.apply_thai_run_style(r2)
+            doc2.save(str(soft_br_path))
+            ok2, lines2 = twj.check_docx(soft_br_path)
+            self.assertFalse(ok2)
+            self.assertTrue(any("soft line breaks" in line for line in lines2), "\n".join(lines2))
+
+    def test_inline_gemini_recipe_passes_check_without_pythainlp(self):
+        guide_md = (REPO_ROOT / "references" / "ooxml-thai-guide.md").read_text(encoding="utf-8")
+        m = re.search(r"## 6\. Inline `python-docx` Recipe.*?```python\n(.*?)```", guide_md, flags=re.DOTALL)
+        self.assertIsNotNone(m, "Inline python-docx recipe block not found in ooxml-thai-guide.md")
+        code = m.group(1)
+
+        orig_import = builtins.__import__
+
+        def blocked_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name in ("pythainlp", "icu") or name.startswith(("pythainlp.", "icu.")):
+                raise ImportError(f"Simulated Gemini sandbox without {name}")
+            return orig_import(name, globals, locals, fromlist, level)
+
+        ns = {}
+        try:
+            builtins.__import__ = blocked_import
+            exec(compile(code, "ooxml_inline_recipe", "exec"), ns)
+            with tempfile.TemporaryDirectory() as tmp:
+                out_path = Path(tmp) / "gemini_inline.docx"
+                doc = ns["setup_thai_docx"]()
+                ns["add_thai_heading"](doc, "2.  เทคนิคการจัดการเรียนรู้แบบร่วมมือ", level="h1")
+                ns["add_thai_heading"](doc, "2.1  เทคนิค Think-Pair-Share", level="h2")
+                ns["add_thai_body"](
+                    doc,
+                    "เป็นเทคนิคการสอนที่เริ่มต้นด้วยการให้ผู้เรียนแต่ละคนคิดหาคำตอบด้วยตนเอง (Think) "
+                    "จากนั้นจับคู่กับเพื่อนเพื่อแลกเปลี่ยนความคิดเห็นและปรับปรุงคำตอบให้สมบูรณ์ยิ่งขึ้น (Pair) "
+                    "และสุดท้ายนำเสนอแนวคิดของคู่ตนเองต่อชั้นเรียน (Share) "
+                    "เทคนิคนี้ช่วยให้ผู้เรียนทุกคนมีส่วนร่วมและลดความตระหนกในการตอบคำถามหน้าชั้นเรียน",
+                    under_level="h2",
+                )
+                ns["add_thai_heading"](doc, "2.2  เทคนิค Jigsaw Cooperative Learning", level="h2")
+                ns["add_thai_body"](
+                    doc,
+                    "กระบวนการต่อภาพ หรือ Jigsaw แบ่งผู้เรียนออกเป็นกลุ่มบ้าน (Home Group) "
+                    "แต่ละคนรับผิดชอบหัวข้อย่อยที่แตกต่างกัน จากนั้นแยกย้ายไปรวมกับสมาชิกกลุ่มอื่นที่ได้รับหัวข้อเดียวกันเพื่อศึกษาและหารือจนเชี่ยวชาญ (Expert Group) "
+                    "แล้วจึงกลับมาถ่ายทอดความรู้ให้เพื่อนในกลุ่มบ้านของตนเองฟังจนครบทุกหัวข้อ",
+                    under_level="h2",
+                )
+                for p in doc.paragraphs:
+                    for run in p.runs:
+                        rPr = run._r.rPr
+                        self.assertIsNotNone(rPr)
+                        self.assertLessEqual(len(rPr.findall(qn("w:sz"))), 1)
+                        self.assertLessEqual(len(rPr.findall(qn("w:szCs"))), 1)
+                doc.save(str(out_path))
+                ok, lines = twj.check_docx(out_path)
+                self.assertTrue(ok, "\n".join(lines))
+        finally:
+            builtins.__import__ = orig_import
 
 
 if __name__ == "__main__":

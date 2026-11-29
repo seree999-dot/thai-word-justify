@@ -41,14 +41,15 @@ Set `<w:tblW w:w="9072" w:type="dxa"/>` (or `8307` for academic) and `<w:tblLayo
 
 ## 5. Common Failure Modes
 
+- **Stretched Thai letter spacing (`แ ต่ ล ะ ค น ...` / ฟันหลอ) under `thaiDistribute`**: Caused by missing Zero-Width Space (`\u200b` / ZWSP) word-break cues in long Thai sentences (`>= 28` characters without spaces) — Word pushes the whole unbroken Thai run to the next line and stretches every character on the short previous line — OR by soft line breaks (`\n` / `<w:br/>`) inside a `THAI_JUSTIFY` paragraph. Always pass every Thai paragraph through `insert_thai_zwsp()` and strip soft line breaks.
 - **Trailing dot on multi-level numbers (`1.1.`, `1.1.1.`)**: Only level 1 (`1.`) has a trailing dot; remove trailing dots on `1.1`, `1.1.1`, `1.1.2.1`, use `1)` for level 4, and keep **2 spaces** after the number.
 - **Ragged right margin despite `thaiDistribute`**: Missing `w:bidi="th-TH"` or long Thai runs without `U+200B` word-break cues.
 - **Double `U+200B` after re-processing**: Always strip existing `\u200b` before inserting word breaks.
-- **Orphaned closing parentheses or `ๆ`**: Never insert `\u200b` before `ๆ`, `ฯ`, or punctuation.
+- **Orphaned closing parentheses, combining marks, or `ๆ`**: Never insert `\u200b` before `ๆ`, `ฯ`, or Thai combining vowels/tone marks (`\u0E31`, `\u0E34–\u0E3A`, `\u0E47–\u0E4E`).
 
-## 6. Inline `python-docx` Recipe (Zero External Scripts)
+## 6. Inline `python-docx` Recipe (Zero External Dependencies)
 
-Copy-ready helper supporting all **แบบที่ 1** heading levels (`title`, `h1`–`h5`) and context-aware `body` indents (`1.0 cm` under `1.`, `2.0 cm` under `1.1`+):
+Copy-ready helper supporting all **แบบที่ 1** heading levels (`title`, `h1`–`h5`), 3-tier Thai word breaking (`pythainlp` → `PyICU` → pure-Python fallback), soft-break stripping, and context-aware `body` indents (`1.0 cm` under `1.`, `2.0 cm` under `1.1`+):
 
 ```python
 import re
@@ -57,6 +58,83 @@ from docx.shared import Cm, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+
+ZWS = "\u200b"
+_THAI_RE = re.compile(r"([\u0E00-\u0E7F]+)")
+_LEAD_V_RE = re.compile(r"(?<!^)([เแโใไ])")
+_AM_V_RE = re.compile(r"(ำ)(?=[\u0E01-\u0E2E\u0E40-\u0E44])")
+_A_V_RE = re.compile(r"(?<=[\u0E00-\u0E7F]{3})(ะ)(?=(?!บบ|บวน|หนก|สิทธิ)[\u0E01-\u0E2E\u0E40-\u0E44])")
+_MK_RE = re.compile(
+    r"(?<![\u200bเแโใไ])(อย่างไรก็ตาม|กระบวนการ|รับผิดชอบ|ปรับปรุง|เกี่ยวกับ|เนื่องจาก|นอกจากนี้|สำหรับ|ระหว่าง|"
+    r"สามารถ|ประเมิน|ตรวจสอบ|นักศึกษา|อาจารย์|ผู้เรียน|ผู้บริหาร|ผู้สอน|บุคลากร|สถาบัน|สมาชิก|โครงการ|เอกสาร|รายงาน|"
+    r"พัฒนา|ศึกษา|เทคนิค|หัวข้อ|ข้อมูล|ระบบ|กลุ่ม|เพื่อน|ทุกคน|แต่ละ|ดังนั้น|จากนั้น|แล้วจึง|ทั้งนี้|ถ่ายทอด|หารือ|สนับสนุน|ประสิทธิภาพ|"
+    r"การ|ความ|และ|หรือ|ซึ่ง|เพื่อ|โดย|จาก|กับ|ของ|ใน|เป็น|ไม่|ได้|ให้|จะ|ต้อง|ช่วย|ตาม|ต่อ|จน|ครบ|แล้ว|จึง|อย่าง|"
+    r"ขึ้น|ลง|ออก|เข้า|ไป|มา|นี้|นั้น|ว่า|คือ|ผู้|ต่าง|กัน|ร่วม|ส่วน)"
+)
+_LONG_FB_RE = re.compile(r"(?<=[\u0E30-\u0E3A\u0E47-\u0E4E][\u0E01-\u0E2E])(?=[\u0E01-\u0E2E][\u0E30-\u0E3A\u0E47])")
+_UNSAFE_ZWS_RE = re.compile(r"\u200b+([ๆฯ\u0E31\u0E34-\u0E3A\u0E47-\u0E4E])")
+
+def _split_thai_fb(run_text):
+    s = _LEAD_V_RE.sub(lambda m: ZWS + m.group(1), run_text)
+    s = _AM_V_RE.sub(lambda m: m.group(1) + ZWS, s)
+    s = _A_V_RE.sub(lambda m: m.group(1) + ZWS, s)
+    s = _MK_RE.sub(lambda m: ZWS + m.group(1), s)
+    s = ZWS.join(_LONG_FB_RE.sub(ZWS, c) if len(c) >= 20 else c for c in s.split(ZWS))
+    return re.sub(r"\u200b{2,}", ZWS, _UNSAFE_ZWS_RE.sub(lambda m: m.group(1), s)).strip(ZWS)
+
+def insert_thai_zwsp(text):
+    if not text:
+        return text
+    tok_fn = None
+    try:
+        from pythainlp import word_tokenize as _wt
+        tok_fn = lambda s: _wt(s, engine="newmm")
+    except ImportError:
+        try:
+            import icu
+            def tok_fn(s):
+                bi = icu.BreakIterator.createWordInstance(icu.Locale("th"))
+                bi.setText(s)
+                res, pos = [], bi.first()
+                for end in bi:
+                    res.append(s[pos:end])
+                    pos = end
+                return res
+        except ImportError:
+            pass
+    out = []
+    for part in _THAI_RE.split(text.replace(ZWS, "")):
+        if _THAI_RE.fullmatch(part):
+            if tok_fn is not None:
+                joined = ZWS.join(_split_thai_fb(t) if len(t) >= 18 else t for t in tok_fn(part) if t)
+            else:
+                joined = _split_thai_fb(part)
+            out.append(re.sub(r"\u200b{2,}", ZWS, _UNSAFE_ZWS_RE.sub(lambda m: m.group(1), joined)).strip(ZWS))
+        else:
+            out.append(part)
+    return "".join(out)
+
+def _get_or_add(parent, tag, prepend=False):
+    el = parent.find(qn(tag))
+    if el is None:
+        el = OxmlElement(tag)
+        parent.insert(0, el) if prepend else parent.append(el)
+    return el
+
+def _set_rpr_thai(rPr, font="TH Sarabun New", size=16, bold=False, italic=False, include_sz=True):
+    rf = _get_or_add(rPr, "w:rFonts", prepend=True)
+    for a in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+        rf.set(qn(a), font)
+    hp = str(int(round(size * 2)))
+    for t in (("w:sz", "w:szCs") if include_sz else ("w:szCs",)):
+        _get_or_add(rPr, t).set(qn("w:val"), hp)
+    if bold:
+        _get_or_add(rPr, "w:bCs")
+    if italic:
+        _get_or_add(rPr, "w:iCs")
+    lg = _get_or_add(rPr, "w:lang")
+    lg.set(qn("w:val"), "en-US")
+    lg.set(qn("w:bidi"), "th-TH")
 
 def setup_thai_docx(left=3.0, right=2.0, top=2.5, bottom=2.0, font="TH Sarabun New", size=16):
     doc = Document()
@@ -68,28 +146,15 @@ def setup_thai_docx(left=3.0, right=2.0, top=2.5, bottom=2.0, font="TH Sarabun N
     n.font.name, n.font.size = font, Pt(size)
     n.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.THAI_JUSTIFY
     n.paragraph_format.line_spacing = 1.15
+    _set_rpr_thai(n.element.get_or_add_rPr(), font=font, size=size, include_sz=False)
+    dd = _get_or_add(doc.styles.element, "w:docDefaults", prepend=True)
+    rpd = _get_or_add(dd, "w:rPrDefault", prepend=True)
+    _set_rpr_thai(_get_or_add(rpd, "w:rPr"), font=font, size=size, include_sz=True)
     return doc
 
 def _style_run(r, size=16, bold=False, italic=False, font="TH Sarabun New"):
     r.font.name, r.font.size, r.bold, r.italic = font, Pt(size), bold, italic
-    rPr = r._r.get_or_add_rPr()
-    rf = rPr.find(qn("w:rFonts")) or OxmlElement("w:rFonts")
-    for a in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
-        rf.set(qn(a), font)
-    if rf.getparent() is None:
-        rPr.insert(0, rf)
-    for t in ("w:sz", "w:szCs"):
-        el = OxmlElement(t)
-        el.set(qn("w:val"), str(int(size * 2)))
-        rPr.append(el)
-    if bold:
-        rPr.append(OxmlElement("w:bCs"))
-    if italic:
-        rPr.append(OxmlElement("w:iCs"))
-    lg = OxmlElement("w:lang")
-    lg.set(qn("w:val"), "en-US")
-    lg.set(qn("w:bidi"), "th-TH")
-    rPr.append(lg)
+    _set_rpr_thai(r._r.get_or_add_rPr(), font=font, size=size, bold=bold, italic=italic, include_sz=True)
 
 def norm_num(text):
     t = text.lstrip()
@@ -107,7 +172,7 @@ def add_thai_heading(doc, text, level="h1", bold=None, italic=False, font="TH Sa
     if hang > 0:
         p.paragraph_format.first_line_indent = Cm(-hang)
     txt = text if level == "title" else norm_num(text)
-    _style_run(p.add_run(txt), size=sz, bold=(b if bold is None else bold), italic=italic, font=font)
+    _style_run(p.add_run(insert_thai_zwsp(txt)), size=sz, bold=(b if bold is None else bold), italic=italic, font=font)
     return p
 
 def add_thai_body(doc, text, under_level="h1", size=16, font="TH Sarabun New"):
@@ -115,6 +180,7 @@ def add_thai_body(doc, text, under_level="h1", size=16, font="TH Sarabun New"):
     p.alignment = WD_ALIGN_PARAGRAPH.THAI_JUSTIFY
     p.paragraph_format.line_spacing = 1.15
     p.paragraph_format.first_line_indent = Cm(1.0 if under_level == "h1" else 2.0)
-    _style_run(p.add_run(text), size=size, font=font)
+    clean_text = re.sub(r"\s*[\r\n]+\s*", " ", text).strip()
+    _style_run(p.add_run(insert_thai_zwsp(clean_text)), size=size, font=font)
     return p
 ```

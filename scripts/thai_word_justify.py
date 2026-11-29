@@ -10,15 +10,44 @@ import argparse
 import re
 import sys
 from pathlib import Path
-from pythainlp import word_tokenize
 from docx import Document
 from docx.shared import Pt, Cm, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
 
+try:
+    from pythainlp import word_tokenize as _pythainlp_tokenize
+except ImportError:
+    _pythainlp_tokenize = None
+
+try:
+    import icu as _pyicu
+except ImportError:
+    _pyicu = None
+
 ZWS = "\u200b"
 _THAI_RUN_RE = re.compile(r"([\u0E00-\u0E7F]+)")
+_LONG_UNBROKEN_THAI_RE = re.compile(r"[\u0E00-\u0E7F]{28,}")
+_UNSAFE_ZWS_RE = re.compile(r"\u200b+([ๆฯ\u0E31\u0E34-\u0E3A\u0E47-\u0E4E])")
+_LONG_URL_RE = re.compile(r"(https?://\S{24,})")
+_LEAD_VOWEL_RE = re.compile(r"(?<!^)([เแโใไ])")
+_AM_VOWEL_RE = re.compile(r"(ำ)(?=[\u0E01-\u0E2E\u0E40-\u0E44])")
+_A_VOWEL_RE = re.compile(
+    r"(?<=[\u0E00-\u0E7F]{3})(ะ)(?=(?!บบ|บวน|หนก|สิทธิ)[\u0E01-\u0E2E\u0E40-\u0E44])"
+)
+_THAI_MARKERS = (
+    "อย่างไรก็ตาม|กระบวนการ|รับผิดชอบ|ปรับปรุง|เกี่ยวกับ|เนื่องจาก|นอกจากนี้|สำหรับ|ระหว่าง|"
+    "สามารถ|ประเมิน|ตรวจสอบ|นักศึกษา|อาจารย์|ผู้เรียน|ผู้บริหาร|ผู้สอน|บุคลากร|สถาบัน|"
+    "สมาชิก|โครงการ|เอกสาร|รายงาน|พัฒนา|ศึกษา|เทคนิค|หัวข้อ|ข้อมูล|ระบบ|กลุ่ม|เพื่อน|"
+    "ทุกคน|แต่ละ|ดังนั้น|จากนั้น|แล้วจึง|ทั้งนี้|ถ่ายทอด|หารือ|สนับสนุน|ประสิทธิภาพ|"
+    "การ|ความ|และ|หรือ|ซึ่ง|เพื่อ|โดย|จาก|กับ|ของ|ใน|เป็น|ไม่|ได้|ให้|จะ|ต้อง|ช่วย|"
+    "ตาม|ต่อ|จน|ครบ|แล้ว|จึง|อย่าง|ขึ้น|ลง|ออก|เข้า|ไป|มา|นี้|นั้น|ว่า|คือ|ผู้|ต่าง|กัน|ร่วม|ส่วน"
+)
+_MARKER_RE = re.compile(rf"(?<![\u200bเแโใไ])({_THAI_MARKERS})")
+_LONG_FALLBACK_RE = re.compile(
+    r"(?<=[\u0E30-\u0E3A\u0E47-\u0E4E][\u0E01-\u0E2E])(?=[\u0E01-\u0E2E][\u0E30-\u0E3A\u0E47])"
+)
 _ARABIC_TO_THAI = str.maketrans("0123456789", "๐๑๒๓๔๕๖๗๘๙")
 _TRAILING_DOT_SUBHEADING_RE = re.compile(r"^(\d+(?:\.\d+){1,3})\.\s+\S")
 
@@ -176,11 +205,59 @@ def normalize_thai_heading_number(text: str) -> str:
     return raw
 
 
+def _split_thai_fallback(thai_run: str) -> str:
+    """Pure-Python Thai syllable/word-boundary splitter requiring zero external libraries."""
+    if not thai_run:
+        return thai_run
+    s = _LEAD_VOWEL_RE.sub(lambda m: ZWS + m.group(1), thai_run)
+    s = _AM_VOWEL_RE.sub(lambda m: m.group(1) + ZWS, s)
+    s = _A_VOWEL_RE.sub(lambda m: m.group(1) + ZWS, s)
+    s = _MARKER_RE.sub(lambda m: ZWS + m.group(1), s)
+    chunks = s.split(ZWS)
+    refined = [
+        _LONG_FALLBACK_RE.sub(ZWS, ch) if len(ch) >= 20 else ch
+        for ch in chunks
+    ]
+    s = ZWS.join(refined)
+    s = _UNSAFE_ZWS_RE.sub(lambda m: m.group(1), s)
+    s = re.sub(r"\u200b{2,}", ZWS, s)
+    return s.strip(ZWS)
+
+
+def _icu_tokenize(thai_run: str) -> list[str]:
+    """Tokenize a Thai run with PyICU word BreakIterator."""
+    bi = _pyicu.BreakIterator.createWordInstance(_pyicu.Locale("th"))
+    bi.setText(thai_run)
+    tokens: list[str] = []
+    start = bi.first()
+    for end in bi:
+        tok = thai_run[start:end]
+        if tok:
+            tokens.append(tok)
+        start = end
+    return tokens
+
+
+def _insert_url_zwsp(non_thai_part: str) -> str:
+    """Allow line wrapping after '/' inside long URLs (>= 24 chars) without altering '://'."""
+    def _wrap_url(m: re.Match) -> str:
+        url = m.group(1)
+        scheme_end = url.find("://")
+        if scheme_end == -1:
+            return url
+        prefix = url[: scheme_end + 3]
+        rest = re.sub(r"/(?!\u200b)", "/" + ZWS, url[scheme_end + 3:])
+        return prefix + rest
+
+    return _LONG_URL_RE.sub(_wrap_url, non_thai_part)
+
+
 def insert_thai_zwsp_clean(text: str, engine: str = "newmm") -> str:
     """
     Insert Zero-Width Space (U+200B) cleanly between Thai words.
-    Idempotent: strips existing ZWS before tokenizing, leaves English/numbers/URLs
-    intact, and prevents ZWS before 'ๆ'/'ฯ' or duplicate ZWS.
+    Uses a 3-tier engine (pythainlp -> PyICU -> pure-Python fallback), refines
+    oversized compound tokens (>= 18 chars), preserves English/numbers/URLs
+    (wrapping long URLs safely after '/'), and is strictly idempotent.
     """
     if not text:
         return text
@@ -189,13 +266,23 @@ def insert_thai_zwsp_clean(text: str, engine: str = "newmm") -> str:
     out = []
     for part in parts:
         if _THAI_RUN_RE.fullmatch(part):
-            tokens = [t for t in word_tokenize(part, engine=engine) if t]
-            joined = ZWS.join(tokens)
-            joined = re.sub(r"\u200b+([ๆฯ])", r"\1", joined)
-            joined = re.sub(r"\u200b{2,}", ZWS, joined)
+            if engine != "fallback" and _pythainlp_tokenize is not None:
+                raw_tokens = [t for t in _pythainlp_tokenize(part, engine=engine) if t]
+                joined = ZWS.join(
+                    _split_thai_fallback(t) if len(t) >= 18 else t for t in raw_tokens
+                )
+            elif engine != "fallback" and _pyicu is not None:
+                raw_tokens = _icu_tokenize(part)
+                joined = ZWS.join(
+                    _split_thai_fallback(t) if len(t) >= 18 else t for t in raw_tokens
+                )
+            else:
+                joined = _split_thai_fallback(part)
+            joined = _UNSAFE_ZWS_RE.sub(lambda m: m.group(1), joined)
+            joined = re.sub(r"\u200b{2,}", ZWS, joined).strip(ZWS)
             out.append(joined)
         else:
-            out.append(part)
+            out.append(_insert_url_zwsp(part))
     return "".join(out)
 
 
@@ -324,6 +411,33 @@ def add_thai_heading(
     return p
 
 
+def _set_rpr_thai_defaults(rPr, font_name: str, half_pts: str, include_sz: bool = True):
+    """Apply Thai Complex Script rFonts, sizes, and bidi language tags to an rPr element."""
+    rFonts = rPr.find(qn("w:rFonts"))
+    if rFonts is None:
+        rFonts = OxmlElement("w:rFonts")
+        rPr.insert(0, rFonts)
+    rFonts.set(qn("w:ascii"), font_name)
+    rFonts.set(qn("w:hAnsi"), font_name)
+    rFonts.set(qn("w:cs"), font_name)
+    rFonts.set(qn("w:eastAsia"), font_name)
+
+    tags = ("w:sz", "w:szCs") if include_sz else ("w:szCs",)
+    for tag in tags:
+        el = rPr.find(qn(tag))
+        if el is None:
+            el = OxmlElement(tag)
+            rPr.append(el)
+        el.set(qn("w:val"), half_pts)
+
+    lang = rPr.find(qn("w:lang"))
+    if lang is None:
+        lang = OxmlElement("w:lang")
+        rPr.append(lang)
+    lang.set(qn("w:val"), "en-US")
+    lang.set(qn("w:bidi"), "th-TH")
+
+
 def add_thai_body(
     doc,
     text: str,
@@ -337,6 +451,7 @@ def add_thai_body(
     Add a Thai body prose paragraph with THAI_JUSTIFY (กั้นหน้า-กั้นหลัง):
     - Under 'h1' (1.): first_line_indent = 1.0 cm (5 spaces)
     - Under 'h2'+ (1.1+): first_line_indent = 2.0 cm (10 spaces)
+    Internal newlines are collapsed to single spaces so Word never inserts <w:br/>.
     """
     body_cfg = TYPOGRAPHY_HIERARCHY["body"]
     if indent_cm is not None:
@@ -346,6 +461,7 @@ def add_thai_body(
     else:
         eff_indent = body_cfg["first_line_indent_h1_cm"]
 
+    clean_text = re.sub(r"\s*[\r\n]+\s*", " ", text).strip()
     p = doc.add_paragraph()
     set_thai_justify(p)
     p.paragraph_format.line_spacing = 1.15
@@ -353,7 +469,7 @@ def add_thai_body(
     p.paragraph_format.space_after = Pt(6)
     if eff_indent > 0:
         p.paragraph_format.first_line_indent = Cm(eff_indent)
-    run = p.add_run(insert_thai_zwsp_clean(text))
+    run = p.add_run(insert_thai_zwsp_clean(clean_text))
     apply_thai_run_style(run, size_pt=size_pt, bold=False, italic=False, color_hex=color_hex, font_name=font_name)
     return p
 
@@ -378,36 +494,30 @@ def configure_thai_a4_margins(
         section.header_distance = Cm(1.25)
         section.footer_distance = Cm(1.25)
 
+    half_pts = str(int(round(body_size_pt * 2)))
+
     normal = doc.styles["Normal"]
     normal.font.name = font_name
     normal.font.size = Pt(body_size_pt)
     normal.font.color.rgb = hex_to_rgb("#202124")
     normal.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.THAI_JUSTIFY
     normal.paragraph_format.line_spacing = 1.15
+    _set_rpr_thai_defaults(normal.element.get_or_add_rPr(), font_name, half_pts, include_sz=False)
 
-    rPr = normal.element.get_or_add_rPr()
-    rFonts = rPr.find(qn("w:rFonts"))
-    if rFonts is None:
-        rFonts = OxmlElement("w:rFonts")
-        rPr.insert(0, rFonts)
-    rFonts.set(qn("w:ascii"), font_name)
-    rFonts.set(qn("w:hAnsi"), font_name)
-    rFonts.set(qn("w:cs"), font_name)
-    rFonts.set(qn("w:eastAsia"), font_name)
-
-    half_pts = str(int(round(body_size_pt * 2)))
-    szCs = rPr.find(qn("w:szCs"))
-    if szCs is None:
-        szCs = OxmlElement("w:szCs")
-        rPr.append(szCs)
-    szCs.set(qn("w:val"), half_pts)
-
-    lang = rPr.find(qn("w:lang"))
-    if lang is None:
-        lang = OxmlElement("w:lang")
-        rPr.append(lang)
-    lang.set(qn("w:val"), "en-US")
-    lang.set(qn("w:bidi"), "th-TH")
+    styles_el = doc.styles.element
+    doc_defaults = styles_el.find(qn("w:docDefaults"))
+    if doc_defaults is None:
+        doc_defaults = OxmlElement("w:docDefaults")
+        styles_el.insert(0, doc_defaults)
+    rpr_default = doc_defaults.find(qn("w:rPrDefault"))
+    if rpr_default is None:
+        rpr_default = OxmlElement("w:rPrDefault")
+        doc_defaults.insert(0, rpr_default)
+    default_rpr = rpr_default.find(qn("w:rPr"))
+    if default_rpr is None:
+        default_rpr = OxmlElement("w:rPr")
+        rpr_default.append(default_rpr)
+    _set_rpr_thai_defaults(default_rpr, font_name, half_pts, include_sz=True)
 
     return round(21.0 - left - right, 2)
 
@@ -538,6 +648,19 @@ def _detect_heading_level(p) -> str | None:
     return None
 
 
+def _strip_soft_breaks(paragraph) -> None:
+    """Replace soft line breaks (<w:br/>) with spaces so THAI_JUSTIFY never stretches short lines."""
+    for br in list(paragraph._p.findall(".//" + qn("w:br"))):
+        br_type = br.get(qn("w:type"))
+        if br_type in (None, "textWrapping"):
+            parent = br.getparent()
+            if parent is not None:
+                space_t = OxmlElement("w:t")
+                space_t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                space_t.text = " "
+                parent.replace(br, space_t)
+
+
 def fix_existing_docx(
     input_path: str | Path,
     output_path: str | Path,
@@ -597,6 +720,7 @@ def fix_existing_docx(
             _apply_heading_indentation(p, h_cfg["indent_cm"], h_cfg["hanging_cm"])
         elif not is_centered and len(raw_text) >= 40:
             set_thai_justify(p)
+            _strip_soft_breaks(p)
             p.paragraph_format.line_spacing = 1.15
             if not p.paragraph_format.left_indent:
                 if explicit_indent is not None:
@@ -612,6 +736,8 @@ def fix_existing_docx(
         for run in p.runs:
             if _run_has_only_text(run):
                 txt = run.text
+                if p.alignment == WD_ALIGN_PARAGRAPH.THAI_JUSTIFY:
+                    txt = re.sub(r"\s*[\r\n]+\s*", " ", txt)
                 if h_level is not None and h_level != "title" and not normalized_first_run:
                     txt = normalize_thai_heading_number(txt)
                     normalized_first_run = True
@@ -777,20 +903,38 @@ def check_docx(docx_path: str | Path) -> tuple[bool, list[str]]:
     cs_fonts: set[str] = set()
     zws_paras = 0
     double_zws = 0
+    unsafe_zws = 0
     thai_paras = 0
+    long_unbroken_samples: list[str] = []
+    soft_break_paras = 0
     trailing_dot_headings: list[str] = []
 
     for p in doc.paragraphs:
-        clean_p = p.text.replace(ZWS, "").strip()
+        raw_p = p.text
+        clean_p = raw_p.replace(ZWS, "").strip()
         if _TRAILING_DOT_SUBHEADING_RE.match(clean_p) and len(clean_p) < 120:
             trailing_dot_headings.append(clean_p[:40])
 
-        if _THAI_RUN_RE.search(p.text):
+        if _THAI_RUN_RE.search(raw_p):
             thai_paras += 1
-            if ZWS in p.text:
+            if ZWS in raw_p:
                 zws_paras += 1
-            if (ZWS * 2) in p.text:
+            if (ZWS * 2) in raw_p:
                 double_zws += 1
+            if _UNSAFE_ZWS_RE.search(raw_p):
+                unsafe_zws += 1
+
+        if p.alignment == WD_ALIGN_PARAGRAPH.THAI_JUSTIFY:
+            m_unbroken = _LONG_UNBROKEN_THAI_RE.search(raw_p)
+            if m_unbroken:
+                long_unbroken_samples.append(m_unbroken.group(0)[:36])
+            has_soft_br = any(
+                br.get(qn("w:type")) in (None, "textWrapping")
+                for br in p._p.findall(".//" + qn("w:br"))
+            )
+            if has_soft_br or "\n" in raw_p or "\r" in raw_p:
+                soft_break_paras += 1
+
         for run in p.runs:
             rPr = run._r.rPr
             if rPr is not None:
@@ -807,8 +951,20 @@ def check_docx(docx_path: str | Path) -> tuple[bool, list[str]]:
         issues.append("Missing Complex Script font w:rFonts w:cs")
     if thai_paras > 0 and zws_paras == 0:
         issues.append("Thai paragraphs contain no Zero-Width Space (U+200B) word-break cues")
+    if long_unbroken_samples:
+        issues.append(
+            f"Found {len(long_unbroken_samples)} THAI_JUSTIFY paragraph(s) with unbroken Thai run >= 28 chars "
+            f"(causes stretched character spacing; e.g., '{long_unbroken_samples[0]}')"
+        )
+    if soft_break_paras > 0:
+        issues.append(
+            f"Found {soft_break_paras} THAI_JUSTIFY paragraph(s) with soft line breaks (<w:br/> or '\\n') "
+            f"which force stretched Thai justification"
+        )
     if double_zws > 0:
         issues.append(f"Found {double_zws} paragraph(s) with duplicate ZWS (\\u200b\\u200b)")
+    if unsafe_zws > 0:
+        issues.append(f"Found {unsafe_zws} paragraph(s) with ZWS before 'ๆ', 'ฯ', or a Thai combining mark")
     if trailing_dot_headings:
         issues.append(
             f"Found {len(trailing_dot_headings)} แบบที่ 1 subheading(s) with trailing dot "

@@ -62,7 +62,7 @@ Format Thai Microsoft Word (`.docx`) documents so left and right margins (กั
 2. **Typography & Complex Script Language Tagging**:
    - Font family: `TH Sarabun New` (or `TH SarabunPSK`).
    - Follow the **แบบที่ 1** table above (`Title 18–20pt`, `H1 16–18pt`, `H2–H5 & Body 16pt`).
-   - Set all four font slots (`w:ascii`, `w:hAnsi`, `w:cs`, `w:eastAsia`) plus Complex Script sizing (`w:szCs` in half-points, e.g., `32` for `16pt`, `36` for `18pt`, `40` for `20pt`), Complex Script bold/italic (`w:bCs`, `w:iCs`), and **`<w:lang w:val="en-US" w:bidi="th-TH"/>`** on every run and on the `Normal` style.
+   - Set all four font slots (`w:ascii`, `w:hAnsi`, `w:cs`, `w:eastAsia`) plus Complex Script sizing (`w:szCs` in half-points, e.g., `32` for `16pt`, `36` for `18pt`, `40` for `20pt`), Complex Script bold/italic (`w:bCs`, `w:iCs`), and **`<w:lang w:val="en-US" w:bidi="th-TH"/>`** on every run, on `Normal`, and on `docDefaults`.
 
 3. **Numbering, Alignment & Indentation Strategy**:
    - **Title / Chapter headings**: `WD_ALIGN_PARAGRAPH.CENTER`, Bold, `18–20 pt`, `keep_with_next = True`.
@@ -71,8 +71,9 @@ Format Thai Microsoft Word (`.docx`) documents so left and right margins (กั
    - **Body prose**: Thai Distributed (`WD_ALIGN_PARAGRAPH.THAI_JUSTIFY` / `<w:jc w:val="thaiDistribute"/>`), `line_spacing = 1.15`, `left_indent = 0`, `first_line_indent = 1.0 cm` under `1.` (5 spaces) or `2.0 cm` under `1.1`+ (10 spaces).
    - **Narrow table cells**: Use `WD_ALIGN_PARAGRAPH.LEFT` (`<w:jc w:val="left"/>`).
 
-4. **Thai Word-Break Cues (`U+200B` / ZWSP)**:
-   - Insert `\u200b` cleanly between Thai words (using `pythainlp` `newmm` if pre-installed, stripping existing `\u200b` first, and never before `ๆ` or `ฯ`). Leave English, numbers, and URLs untouched.
+4. **Thai Word-Break Cues (`U+200B` / ZWSP) & Anti-Stretch Rule**:
+   - **Mandatory on every Thai body paragraph**: ALWAYS call `insert_thai_zwsp()` from [ooxml-thai-guide.md](./references/ooxml-thai-guide.md) (uses `pythainlp` if available, `PyICU` if available, or the built-in pure-Python fallback) so NO Thai run `>= 28` characters lacks `\u200b` — omitting `\u200b` causes MS Word / LibreOffice under `thaiDistribute` to push long Thai strings to the next line and stretch letters awkwardly (`แ ต่ ล ะ ค น ...`). Strip existing `\u200b` first, never break before `ๆ`, `ฯ`, or Thai combining marks, and keep English words, numbers, and URLs intact.
+   - **No soft line breaks inside `THAI_JUSTIFY` paragraphs**: Always collapse `\r` / `\n` to single spaces so `<w:br/>` is never emitted inside justified Thai prose (a forced break leaves a short line stretched across the margin).
 
 5. **Tables & Dynamic Page Numbers**:
    - Set `<w:tblLayout w:type="fixed"/>` and total `<w:tblW>` equal to the preset printable width (`16.0 cm` / `9072 dxa`, or `14.65 cm` / `8307 dxa`), with `<w:tblHeader/>` and `<w:cantSplit/>`.
@@ -99,6 +100,6 @@ Whenever code execution or file output tools are available:
 2. `TH Sarabun New` is set on `w:cs` with matching `w:szCs` and `<w:lang w:val="en-US" w:bidi="th-TH"/>`.
 3. Heading numbering follows **แบบที่ 1** (`1.  ` with dot; `1.1  `, `1.1.1  `, `1.1.2.1  ` without trailing dot; `1)  ` with parenthesis; 2 spaces after number; cascading indents `0.0 → 1.0 → 1.8 → 2.8 → 4.0 cm`).
 4. Body prose uses `THAI_JUSTIFY` (`1.0 cm` indent under `1.`, `2.0 cm` indent under `1.1`+).
-5. No duplicate `\u200b\u200b`, no `\u200b` before `ๆ` / `ฯ`, and every table fits within printable width (`<= 16.0 cm`).
+5. Every Thai `THAI_JUSTIFY` paragraph has `\u200b` break cues (no unbroken Thai run `>= 28` chars), no soft `<w:br/>` or internal `\n`, no duplicate `\u200b\u200b`, no `\u200b` before `ๆ` / `ฯ` / combining marks, and every table fits within printable width (`<= 16.0 cm`).
 6. Page numbers match the selected preset.
 7. The final Microsoft Word (`.docx`) file is generated, non-empty, uploaded to Google Drive (when connected), and presented with both the Google Drive link and downloadable `.docx` file/link.

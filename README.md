@@ -2,7 +2,7 @@
 
 Agent Skill สำหรับจัดหน้าเอกสาร Microsoft Word (`.docx`) ภาษาไทยให้กั้นหน้า–กั้นหลังเรียบเสมอ และจัดลำดับตัวเลขหัวข้อ–ระยะเยื้องแบบ **แบบที่ 1** ระดับสิ่งพิมพ์ราชการ/วิชาการ ใช้งานได้ทั้งใน **Google Gemini (Chat / Web / Gems)** และ **Google Antigravity / Gemini CLI**
 
-> Publication-grade Thai Microsoft Word (`.docx`) justification skill (`thaiDistribute` / `THAI_JUSTIFY`, standard Thai A4 `3.0 / 2.0 cm` margins, `TH Sarabun New 16pt`, Thai **แบบที่ 1** heading numbering & cascading indentation, `w:bidi="th-TH"`, punctuation-safe ZWSP, layout presets, table-overflow auditing, and MS Word / LibreOffice visual QA).
+> Publication-grade Thai Microsoft Word (`.docx`) justification skill (`thaiDistribute` / `THAI_JUSTIFY`, standard Thai A4 `3.0 / 2.0 cm` margins, `TH Sarabun New 16pt`, Thai **แบบที่ 1** heading numbering & cascading indentation, `w:bidi="th-TH"`, 3-tier Thai ZWSP word-break engine preventing stretched character spacing, soft-break guard, layout presets, table-overflow & unbroken-Thai auditing, and MS Word / LibreOffice visual QA).
 
 ---
 
@@ -33,7 +33,7 @@ Agent Skill สำหรับจัดหน้าเอกสาร Microsoft 
 
 | แพ็กเกจ | ไฟล์ดาวน์โหลด | โครงสร้าง | เหมาะสำหรับ |
 | :--- | :--- | :--- | :--- |
-| **Gemini / Script-Free Edition** | [`thai-word-justify-gemini.zip`](https://github.com/seree999-dot/thai-word-justify/releases/latest/download/thai-word-justify-gemini.zip) *(หรือ `thai-word-justify.zip`)* | **Pure Markdown 100%** (ไม่มีไฟล์สคริปต์ `.py` — พร้อม Inline `python-docx` Recipe ใน `references/ooxml-thai-guide.md`) | **Google Gemini (Chat / Web / Gems)** และสภาพแวดล้อมที่ไม่อนุญาตให้มี executable scripts รวมถึงใช้ใน **Google Antigravity** ได้ทันที |
+| **Gemini / Script-Free Edition** | [`thai-word-justify-gemini.zip`](https://github.com/seree999-dot/thai-word-justify/releases/latest/download/thai-word-justify-gemini.zip) *(หรือ `thai-word-justify.zip`)* | **Pure Markdown 100%** (ไม่มีไฟล์สคริปต์ `.py` — พร้อม Inline `python-docx` Recipe + ตัวตัดคำภาษาไทยแบบ 3-Tier ในตัว แก้ปัญหาช่องไฟห่างใน Gemini) | **Google Gemini (Chat / Web / Gems)** และสภาพแวดล้อมที่ไม่อนุญาตให้มี executable scripts รวมถึงใช้ใน **Google Antigravity** ได้ทันที |
 | **Full CLI Edition** | [`thai-word-justify-cli.zip`](https://github.com/seree999-dot/thai-word-justify/releases/latest/download/thai-word-justify-cli.zip) | มีสคริปต์ Python CLI (`fix`, `check`), `add_thai_heading` / `add_thai_body`, Presets และ `render_docx_to_png.py` ตรวจภาพผ่าน MS Word/LibreOffice | **Google Antigravity**, **Gemini CLI** และเครื่องที่รัน Python ได้ |
 
 ---

@@ -62,12 +62,12 @@ pip install -r requirements.txt
 
 ## Workflow
 
-1. **Configure page geometry and styles** using `configure_thai_a4_margins()` in [thai_word_justify.py](./scripts/thai_word_justify.py) (`21.0 × 29.7 cm`, preset margins, `TH Sarabun New`, `w:cs`, `w:szCs`, `<w:lang w:val="en-US" w:bidi="th-TH"/>`).
-2. **Apply แบบที่ 1 heading hierarchy, alignment, and Thai word breaks**:
+1. **Configure page geometry and styles** using `configure_thai_a4_margins()` in [thai_word_justify.py](./scripts/thai_word_justify.py) (`21.0 × 29.7 cm`, preset margins, `TH Sarabun New`, `w:cs`, `w:szCs`, `<w:lang w:val="en-US" w:bidi="th-TH"/>` on runs, `Normal`, and `docDefaults`).
+2. **Apply แบบที่ 1 heading hierarchy, alignment, and 3-tier Thai word breaks**:
    - Headings: use `add_thai_heading(doc, text, level="title"|"h1"|"h2"|"h3"|"h4"|"h5")` (normalizes numbering via `normalize_thai_heading_number()`, strips trailing dots on `1.1` / `1.1.1` / `1.1.2.1`, enforces 2 spaces and cascading indents).
-   - Body prose: use `add_thai_body(doc, text, under_level="h1"|"h2")` for `THAI_JUSTIFY` + `insert_thai_zwsp_clean()` + `1.0 cm` / `2.0 cm` first-line indent.
+   - Body prose: **always** pass every Thai paragraph through `add_thai_body(doc, text, under_level="h1"|"h2")` (uses `THAI_JUSTIFY` + 3-tier `insert_thai_zwsp_clean()` [`pythainlp` → `PyICU` → pure-Python fallback] so NO Thai run `>= 28` chars lacks `\u200b`, and **never** embeds `\n` / soft `<w:br/>` inside `THAI_JUSTIFY` paragraphs — which cause stretched letter spacing `แ ต่ ล ะ ค น ...`).
    - Tables: keep cell paragraphs `LEFT`, fixed layout (`w:tblLayout="fixed"`) matching printable width (`16.0 cm` or `14.65 cm`), `w:tblHeader`, and `w:cantSplit`. See [ooxml-thai-guide.md](./references/ooxml-thai-guide.md).
-3. **Run programmatic audit** (verifies A4 geometry, margins, `THAI_JUSTIFY`, `w:bidi="th-TH"`, ZWS, แบบที่ 1 trailing-dot rule, and table width overflow — must exit `0`):
+3. **Run programmatic audit** (verifies A4 geometry, margins, `THAI_JUSTIFY`, `w:bidi="th-TH"`, ZWS, unbroken Thai runs `< 28` chars, no soft `<w:br/>`, แบบที่ 1 trailing-dot rule, and table width overflow — must exit `0`):
    ```bash
    python scripts/thai_word_justify.py check output.docx
    ```
